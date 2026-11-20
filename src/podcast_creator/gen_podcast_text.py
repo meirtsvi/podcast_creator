@@ -35,6 +35,10 @@ MAX_OUTPUT_TOKENS_CAP = 65536
 # reasoning as well as the script. Measured peak on real episodes was ~14.5k thinking tokens.
 THINKING_HEADROOM_TOKENS = 20000
 
+# A target this small means the source text is effectively empty (typically a page fetch that
+# returned nothing), so generating would only burn retries on a script that can't hit the range.
+MIN_TARGET_WORD_COUNT = 50
+
 # Without an explicit schema the model finishes the script but regularly botches the closing
 # JSON delimiters, which costs a full retry. Declaring the schema makes the structure reliable.
 PODCAST_SCRIPT_SCHEMA = {
@@ -186,6 +190,12 @@ def generate_podcast_text(configuration: Configuration):
             target_word_count = 4200
 
     logger.info(f"Target word count: {target_word_count}")
+    if target_word_count < MIN_TARGET_WORD_COUNT:
+        raise ValueError(
+            f"Target word count {target_word_count} is below {MIN_TARGET_WORD_COUNT} "
+            f"(source has {count_words(configuration.episode_contents)} words, "
+            f"episode_length={configuration.episode_length}); the source content is "
+            f"probably empty or failed to load")
     min_n_words = int(target_word_count * 0.85)
     max_n_words = int(target_word_count * 1.15)
 
