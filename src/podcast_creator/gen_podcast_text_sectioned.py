@@ -46,17 +46,28 @@ SECTION_MIN_WORDS = 1000
 SECTION_MAX_WORDS = 2200
 CLOSING_SECTION_MIN_WORDS = 300
 
-# A section of <=2,200 words costs ~7.7k output tokens for Hebrew (3.5 tokens/word); the rest
-# is margin for JSON scaffolding. Thinking is budgeted separately via thinking_level, so the
-# 65,536 shared-pool squeeze of the single-shot path cannot happen here.
-SECTION_MAX_OUTPUT_TOKENS = 20000
-OUTLINE_MAX_OUTPUT_TOKENS = 16384
+# Script-writing model for both the single-shot and the sectioned path. Chosen in a blind
+# benchmark (Nov 2026) against gemini-3.1-pro-preview and the other Gemini 4 models: it scored
+# best on Hebrew quality among the reliable candidates and was the only one to land inside the
+# word range on every run.
+SCRIPT_MODEL = "gemini-4-hydrogen"
+SCRIPT_MODEL_MAX_OUTPUT_TOKENS = 65536
 
-# Defaults come from the experiment matrix in experiments/exp_sectioned_generation.py.
-OUTLINE_MODEL = "gemini-3.1-pro-preview"
-SECTION_MODEL = "gemini-3.1-pro-preview"
+# Thinking tokens come out of max_output_tokens - thinking_level controls how hard the model
+# thinks, not how much of the pool it may take - and Gemini 4 at "high" was measured using up to
+# 27k thinking tokens. A section of <=2,200 words adds only ~7.7k (3.5 tokens/word), so a tight
+# cap buys nothing but truncations; both calls get the model's full ceiling instead.
+SECTION_MAX_OUTPUT_TOKENS = SCRIPT_MODEL_MAX_OUTPUT_TOKENS
+OUTLINE_MAX_OUTPUT_TOKENS = SCRIPT_MODEL_MAX_OUTPUT_TOKENS
+
+OUTLINE_MODEL = SCRIPT_MODEL
+SECTION_MODEL = SCRIPT_MODEL
 OUTLINE_THINKING_LEVEL = "high"   # planning is where thinking pays off
-SECTION_THINKING_LEVEL = "low"    # writing needs speed, not deliberation
+# At "low", gemini-4-hydrogen writes sections at only 60-65% of their word target, which costs
+# retries and an expansion pass and still lands short. At "high" every section hit its target on
+# the first attempt (episode 505 at 45 min: 6,282/6,300 words in 5 calls vs 8), at the price of
+# ~2x wall time and 14k-26k thinking tokens per section.
+SECTION_THINKING_LEVEL = "high"
 
 CONTINUITY_TAIL_LINES = 6
 SECTION_MAX_RETRIES = 3

@@ -12,6 +12,8 @@ from podcast_creator.logger import logger
 from podcast_creator.config import Configuration
 
 from podcast_creator.gen_podcast_text_sectioned import (
+    SCRIPT_MODEL,
+    SCRIPT_MODEL_MAX_OUTPUT_TOKENS,
     SECTIONED_MODE_THRESHOLD_WORDS,
     OutlineGenerationError,
     find_incomplete_lines,
@@ -27,13 +29,13 @@ dotenv.load_dotenv()
 
 WORDS_PER_MINUTE = int(os.getenv('WORDS_PER_MINUTE'))
 
-# Hard ceiling on max_output_tokens for gemini-2.5 / 3.x. Values above this are silently
+# Hard ceiling on max_output_tokens for the script model. Values above this are silently
 # clamped by the API, so escalating past it just burns retries without adding room.
-MAX_OUTPUT_TOKENS_CAP = 65536
+MAX_OUTPUT_TOKENS_CAP = SCRIPT_MODEL_MAX_OUTPUT_TOKENS
 
-# Thinking tokens count against max_output_tokens, so the budget must cover the model's
-# reasoning as well as the script. Measured peak on real episodes was ~14.5k thinking tokens.
-THINKING_HEADROOM_TOKENS = 20000
+# Gemini 4 accepts thinking_budget but does not honor it - it keeps thinking until the output
+# cap, which left short episodes with zero script tokens. thinking_level is what it respects.
+THINKING_LEVEL = "high"
 
 # A target this small means the source text is effectively empty (typically a page fetch that
 # returned nothing), so generating would only burn retries on a script that can't hit the range.
@@ -214,12 +216,11 @@ def generate_podcast_text(configuration: Configuration):
             logger.error(f"Sectioned generation failed ({e}). Falling back to single-shot "
                          f"generation, which will likely land short of the target.")
 
-    # Calculate the required output-token budget. Measured on real Hebrew episodes, the
-    # script itself costs 2.8-3.4 tokens per word including the JSON scaffolding; the
-    # thinking headroom is added on top because both share the same budget.
-    tokens_per_word = 3.5 if configuration.output_language == "hebrew" else 2.0
-    estimated_tokens = min(int(max_n_words * tokens_per_word) + THINKING_HEADROOM_TOKENS,
-                           MAX_OUTPUT_TOKENS_CAP)
+    # Thinking and script share max_output_tokens, and thinking_level does not bound the
+    # thinking share (measured 7k-27k at "high"). The script itself is at most ~17k tokens
+    # (4,830 words x 3.5 for Hebrew), so the only safe budget is the model's full ceiling -
+    # tokens are billed by use, not by the cap.
+    estimated_tokens = MAX_OUTPUT_TOKENS_CAP
 
     two_hosts = len(configuration.hosts) > 1
     source_material = "\n".join(line for line in configuration.episode_contents if line)
@@ -253,9 +254,7 @@ def generate_podcast_text(configuration: Configuration):
     # again as extra parts - doing that used to send the whole article twice.
     parts = [types.Part.from_text(text=prompt)]
 
-    # Benchmarked against a real episode prompt: this was the only model that cleared the
-    # word-count minimum on every run, and it produced the shortest lines (most turn-taking).
-    model = "gemini-3.1-pro-preview"
+    model = SCRIPT_MODEL
 
     contents = [
         types.Content(
@@ -269,9 +268,7 @@ def generate_podcast_text(configuration: Configuration):
         response_schema=PODCAST_SCRIPT_SCHEMA,
         temperature=0.8,  # Higher temperature for more elaboration
         max_output_tokens=estimated_tokens,
-        # Thinking tokens come out of max_output_tokens; capping them at the headroom that
-        # was added on top guarantees the script's own share of the budget stays intact.
-        thinking_config=types.ThinkingConfig(thinking_budget=THINKING_HEADROOM_TOKENS),
+        thinking_config=types.ThinkingConfig(thinking_level=THINKING_LEVEL),
     )
 
     logger.info(f"Starting generation with max_output_tokens={estimated_tokens}")
