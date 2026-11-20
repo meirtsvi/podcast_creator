@@ -11,7 +11,7 @@ from google import genai
 from google.genai import types
 import dotenv
 import wave
-from google.genai.errors import ServerError
+from google.genai.errors import ClientError, ServerError
 
 from podcast_creator.audio import detect_silence_in_wav
 from podcast_creator.logger import logger
@@ -201,6 +201,22 @@ def generate_with_retry(model, contents, config, max_retries=3, initial_delay=1,
                     logger.error(f"  All {max_retries} attempts failed due to ServerError.")
                     raise
 
+            except ClientError as ce:
+                if ce.code != 429:
+                    # A malformed request fails identically on every key and every attempt
+                    logger.error(f"  Attempt {attempt + 1} failed with non-retryable error: {ce}")
+                    raise
+                logger.error(f"  Attempt {attempt + 1} failed with rate limit error: {ce}")
+                logger.warning("  Rate limit exceeded. Rotating to next API key...")
+                get_next_api_key()
+                if attempt < max_retries - 1:
+                    logger.warning(f"  Retrying in {delay} seconds...")
+                    time.sleep(delay)
+                    delay *= 2
+                else:
+                    logger.error(f"  All {max_retries} attempts failed due to rate limiting.")
+                    raise
+
             except Exception as e:
                 error_message = str(e).lower()
                 logger.error(f"  Attempt {attempt + 1} failed with unexpected error: {e}")
@@ -220,13 +236,42 @@ def generate_with_retry(model, contents, config, max_retries=3, initial_delay=1,
         # Always release the lock when exiting the function
         release_lock()
 
-def split_text_into_chunks_two_speaker_mode(text, max_chars_per_chunk=2000):
+def split_long_line(line, speaker_names, max_chars):
+    """Splits a single speaker line that is longer than max_chars into several lines on sentence
+    boundaries. Each piece keeps the speaker prefix, so multi-speaker TTS still attributes it."""
+    prefix = ""
+    body = line
+    for host_name in speaker_names:
+        if line.startswith(host_name + ":"):
+            prefix = host_name + ": "
+            body = line[len(host_name) + 1:]
+            break
+
+    pieces = []
+    current = ""
+    for sentence in split_into_sentences(body):
+        if current and len(prefix) + len(current) + 1 + len(sentence) > max_chars:
+            pieces.append(prefix + current)
+            current = sentence
+        else:
+            current = current + " " + sentence if current else sentence
+    if current:
+        pieces.append(prefix + current)
+    return pieces
+
+def split_text_into_chunks_two_speaker_mode(text, speaker_names, max_chars_per_chunk=2000):
     """Splits text into chunks for two-speaker dialogue mode."""
     SEPARATOR = "\n"
     chunks = []
     current_chunk = ""
-    # Simple split, can be improved with smarter tokenization
-    sentences = text.split(SEPARATOR)
+    sentences = []
+    for line in text.split(SEPARATOR):
+        # A monologue can arrive as one huge line - it must still be split, or the chunk exceeds
+        # the TTS model's input token limit.
+        if len(line) + 1 > max_chars_per_chunk:
+            sentences.extend(split_long_line(line, speaker_names, max_chars_per_chunk - 1))
+        else:
+            sentences.append(line)
 
     for sentence in sentences:
         if len(current_chunk) + len(sentence) + 1 <= max_chars_per_chunk:  # +1 for SEPARATOR
@@ -243,37 +288,10 @@ def split_text_into_chunks(text, speaker_names: list, max_chars_per_chunk=2000):
     """Splits text into chunks, trying to respect sentence boundaries."""
     for host_name in speaker_names:
         if text.startswith(host_name):
-            return split_text_into_chunks_two_speaker_mode(text, max_chars_per_chunk)
+            return split_text_into_chunks_two_speaker_mode(text, speaker_names, max_chars_per_chunk)
 
-    """Splits text into chunks, trying to respect sentence boundaries."""
-
-    # Step 1: Split text into individual sentences (one per line)
-    # Improved regex to avoid splitting on:
-    # - "et al." (and other common abbreviations)
-    # - Numbered lists like "1. ", "2. ", etc.
-    # - Other common abbreviations
-
-    # First, protect common abbreviations by temporarily replacing them
-    text = re.sub(r'\bet al\.', 'et al◊', text)  # Protect "et al."
-    text = re.sub(r'\bvs\.', 'vs◊', text)        # Protect "vs."
-    text = re.sub(r'\be\.g\.', 'e◊g◊', text)    # Protect "e.g."
-    text = re.sub(r'\bi\.e\.', 'i◊e◊', text)    # Protect "i.e."
-    text = re.sub(r'\betc\.', 'etc◊', text)     # Protect "etc."
-
-    # Protect numbered lists (like "1. Title", "2. Section", etc.)
-    text = re.sub(r'\b(\d+)\.\s+([A-Z])', r'\1◊ \2', text)
-
-    # Split on sentence-ending punctuation followed by whitespace, but not on numbered lists
-    # Use negative lookbehind to avoid splitting after numbers followed by period
-    sentence_pattern = r'(?<![0-9])(?<=[.!?])\s+'
-    sentences = re.split(sentence_pattern, text.strip())
-
-    # Restore the protected abbreviations
-    sentences = [sentence.replace('◊', '.') for sentence in sentences]
-
-    # Remove empty sentences and strip whitespace
-    sentences = [sentence.strip()
-                 for sentence in sentences if sentence.strip()]
+    # Step 1: Split text into individual sentences
+    sentences = split_into_sentences(text)
 
     # Step 2: Group sentences into chunks based on max_chars_per_chunk
     chunks = []
@@ -302,6 +320,34 @@ def split_text_into_chunks(text, speaker_names: list, max_chars_per_chunk=2000):
     if current_chunk:
         chunks.append(current_chunk.strip())
     return chunks
+
+def split_into_sentences(text):
+    """Splits text into sentences on sentence-ending punctuation."""
+    # Improved regex to avoid splitting on:
+    # - "et al." (and other common abbreviations)
+    # - Numbered lists like "1. ", "2. ", etc.
+    # - Other common abbreviations
+
+    # First, protect common abbreviations by temporarily replacing them
+    text = re.sub(r'\bet al\.', 'et al◊', text)  # Protect "et al."
+    text = re.sub(r'\bvs\.', 'vs◊', text)        # Protect "vs."
+    text = re.sub(r'\be\.g\.', 'e◊g◊', text)    # Protect "e.g."
+    text = re.sub(r'\bi\.e\.', 'i◊e◊', text)    # Protect "i.e."
+    text = re.sub(r'\betc\.', 'etc◊', text)     # Protect "etc."
+
+    # Protect numbered lists (like "1. Title", "2. Section", etc.)
+    text = re.sub(r'\b(\d+)\.\s+([A-Z])', r'\1◊ \2', text)
+
+    # Split on sentence-ending punctuation followed by whitespace, but not on numbered lists
+    # Use negative lookbehind to avoid splitting after numbers followed by period
+    sentence_pattern = r'(?<![0-9])(?<=[.!?])\s+'
+    sentences = re.split(sentence_pattern, text.strip())
+
+    # Restore the protected abbreviations
+    sentences = [sentence.replace('◊', '.') for sentence in sentences]
+
+    # Remove empty sentences and strip whitespace
+    return [sentence.strip() for sentence in sentences if sentence.strip()]
 
 def generate_podcast_episode_audio_from_text(episode_dir, podcast_text, episode_file_path, speaker_names,
                                              hosts_gender=None):
