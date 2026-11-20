@@ -5,6 +5,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import requests
 import urllib3
@@ -15,6 +16,24 @@ from youtube_transcript_api import YouTubeTranscriptApi, NoTranscriptFound, Tran
 # Fix for macOS SSL certificate verification issue
 ssl._create_default_https_context = ssl._create_unverified_context
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+
+def is_youtube_url(url: str) -> bool:
+    return "youtube.com" in url or "youtu.be" in url
+
+
+def clean_youtube_url(url: str) -> str:
+    """Drop the share-tracking `si` parameter from a YouTube URL; other URLs pass through.
+
+    Share links (youtu.be/ID?si=...) made yt-dlp and the transcript lookup fetch the wrong
+    transcript or none at all, and the raw URL is also the content-cache key, so a bad fetch
+    stuck. Every other parameter (v, t, ...) is kept as is.
+    """
+    if not is_youtube_url(url):
+        return url
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "si"]
+    return urlunsplit(parts._replace(query=urlencode(query)))
 
 
 def extract_video_id(url: str) -> str:
@@ -277,6 +296,7 @@ class youtube_extracted_data:
     content: str
 
 def extract_content_from_youtube(youtube_url, lang='en'):
+    youtube_url = clean_youtube_url(youtube_url)
     # Assume all calls to the same youtube url has the same lang
     cached_youtube_extracted_data = youtube_extraction_cache.get(youtube_url)
     if cached_youtube_extracted_data:

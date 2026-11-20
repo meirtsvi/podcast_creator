@@ -17,7 +17,7 @@ from trafilatura import extract
 from markdownify import markdownify
 
 from podcast_creator.logger import logger
-from podcast_creator.youtube_content_extractor import extract_content_from_youtube
+from podcast_creator.youtube_content_extractor import clean_youtube_url, extract_content_from_youtube
 from podcast_creator.reddit_scraper import extract_content_from_reddit
 
 dotenv.load_dotenv(Path(__file__).resolve().parent / ".env")
@@ -372,6 +372,8 @@ def _fetch_and_extract(url, session, headers=None):
         return None, None
 
 def get_markdown_from_url(url):
+    # Before the cache lookup, so a ?si= share link and the bare link share one cache entry.
+    url = clean_youtube_url(url)
     cache_folder = os.getenv("CACHE_FOLDER")
     url_as_filename = url_to_filename(url)
     cache_path = os.path.join(cache_folder, url_as_filename).replace("\\", "/")
