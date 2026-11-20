@@ -26,4 +26,10 @@ backend
 pipeline
 iphone
 ipad
-
+ai native
+native ai
+lovable
+vibe coding
+ecosystem
+stack
+heap
