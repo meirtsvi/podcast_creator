@@ -259,6 +259,19 @@ def split_long_line(line, speaker_names, max_chars):
         pieces.append(prefix + current)
     return pieces
 
+def split_line_per_sentence(line, speaker_names):
+    """Splits a speaker line into one line per sentence, each with the speaker prefix.
+
+    Multi-speaker TTS loses track of who is talking inside a long multi-sentence turn: it voices
+    a later sentence with the other host and then swaps the voices on the following lines.
+    Prefixing every sentence keeps the speaker explicit. Lines without a speaker prefix are
+    returned unchanged."""
+    for host_name in speaker_names:
+        if line.startswith(host_name + ":"):
+            prefix = host_name + ": "
+            return [prefix + sentence for sentence in split_into_sentences(line[len(host_name) + 1:])]
+    return [line]
+
 def split_text_into_chunks_two_speaker_mode(text, speaker_names, max_chars_per_chunk=2000):
     """Splits text into chunks for two-speaker dialogue mode."""
     SEPARATOR = "\n"
@@ -266,12 +279,13 @@ def split_text_into_chunks_two_speaker_mode(text, speaker_names, max_chars_per_c
     current_chunk = ""
     sentences = []
     for line in text.split(SEPARATOR):
-        # A monologue can arrive as one huge line - it must still be split, or the chunk exceeds
-        # the TTS model's input token limit.
-        if len(line) + 1 > max_chars_per_chunk:
-            sentences.extend(split_long_line(line, speaker_names, max_chars_per_chunk - 1))
-        else:
-            sentences.append(line)
+        for sentence_line in split_line_per_sentence(line, speaker_names):
+            # A single sentence can still be huge (or the line has no speaker prefix) - it must
+            # still be split, or the chunk exceeds the TTS model's input token limit.
+            if len(sentence_line) + 1 > max_chars_per_chunk:
+                sentences.extend(split_long_line(sentence_line, speaker_names, max_chars_per_chunk - 1))
+            else:
+                sentences.append(sentence_line)
 
     for sentence in sentences:
         if len(current_chunk) + len(sentence) + 1 <= max_chars_per_chunk:  # +1 for SEPARATOR
