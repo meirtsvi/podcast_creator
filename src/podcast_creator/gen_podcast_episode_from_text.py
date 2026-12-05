@@ -507,9 +507,12 @@ def generate_podcast_episode_audio_from_text(episode_dir, podcast_text, episode_
         merge_wav_files(generated_files, episode_file_path)
         logger.info("Merged all files into final_output.wav")
 
-        # The per-chunk files are kept so a bad chunk can be traced back to the API call that
-        # produced it - the merged episode alone cannot tell you which chunk went wrong.
-        logger.info(f"Kept {len(generated_files)} per-chunk WAV files in {episode_dir} for debugging")
+        # The episode file is written, so the per-chunk files (including the .silent.wav
+        # rejects) are no longer needed. A failed run raises before this point and keeps them.
+        chunk_files = list(episode_dir.glob("output*.wav"))
+        for chunk_file in chunk_files:
+            chunk_file.unlink(missing_ok=True)
+        logger.info(f"Deleted {len(chunk_files)} per-chunk WAV files from {episode_dir}")
 
 def convert_to_wav(audio_data: bytes, mime_type: str) -> bytes:
     """Convert inline audio bytes into a proper WAV file buffer."""
