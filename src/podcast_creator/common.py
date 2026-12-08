@@ -5,6 +5,7 @@ from pathlib import Path as p
 import re
 import glob
 import time
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 from google import genai
@@ -152,6 +153,18 @@ def create_source_list(source_type, batch_size=10) -> list:
         logger.info(f"Found {len(urls)} batches of URLs to process.\n")
         return urls
 
+TRACKING_QUERY_PARAMS = {"fbclid", "gclid", "si"}
+
+
+def normalize_url(url: str) -> str:
+    """Strip tracking query params, the #fragment and a trailing slash so share-sheet variants of a URL compare equal."""
+    parts = urlsplit(url.strip())
+    query = [param for param in parts.query.split('&') if param
+             and not param.lower().startswith("utm_")
+             and param.split('=', 1)[0].lower() not in TRACKING_QUERY_PARAMS]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip('/'), '&'.join(query), ""))
+
+
 def get_processed_urls(configuration: Configuration) -> set:
     """Read all URLs from episode folders' urls.txt files."""
     processed_urls = set()
@@ -161,7 +174,7 @@ def get_processed_urls(configuration: Configuration) -> set:
     for url_file in url_files:
         try:
             with open(url_file, 'r') as f:
-                urls = [line.strip() for line in f if line.strip()]
+                urls = [normalize_url(line) for line in f if line.strip()]
                 processed_urls.update(urls)
         except Exception as e:
             logger.error(f"Error reading {url_file}: {str(e)}")

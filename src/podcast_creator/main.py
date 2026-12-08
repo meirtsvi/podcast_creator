@@ -9,7 +9,7 @@ os.environ["PYTHONHTTPSVERIFY"] = "0"
 
 from podcast_creator.common import (
     create_episode_title, create_episode_description,
-    create_episode_folder, get_processed_urls, get_next_episode_number,
+    create_episode_folder, get_processed_urls, get_next_episode_number, normalize_url,
     generate_title_from_url, get_episodes_with_missing_audio,
     add_chapter_timestamps_to_description,
 )
@@ -93,7 +93,7 @@ def process_links(configuration: Configuration, is_single_url_episode: bool, pro
     remaining_lens = []
 
     for url, title, length in zip(all_urls, all_titles, all_lens):
-        if url not in processed_urls:
+        if normalize_url(url) not in processed_urls:
             remaining_urls.append(url)
             remaining_titles.append(title)
             remaining_lens.append(length)
@@ -219,7 +219,7 @@ def cleanup_existing_links(langs):
     common_processed_urls = {url.replace('&e=1&dl=0', '&dl=0') for url in common_processed_urls}
     with open(SINGLE_URL_LINKS_FILEPATH, "r", encoding="utf-8") as f:
         existing_single_urls = set(line.strip().split(',', 1)[0].strip() for line in f if line.strip())
-        existing_single_urls = {url.rstrip('/') for url in existing_single_urls}
+        existing_single_urls = {normalize_url(url) for url in existing_single_urls}
     new_single_urls = existing_single_urls - common_processed_urls
     if len(new_single_urls) != len(existing_single_urls):
         with open(SINGLE_URL_LINKS_FILEPATH, "w", encoding="utf-8") as f:
@@ -228,7 +228,7 @@ def cleanup_existing_links(langs):
 
     with open(MULTI_URL_LINKS_FILEPATH, "r", encoding="utf-8") as f:
         existing_multi_urls = set(line.strip().split(',', 1)[0].strip() for line in f if line.strip())
-        existing_multi_urls = {url.rstrip('/') for url in existing_multi_urls}
+        existing_multi_urls = {normalize_url(url) for url in existing_multi_urls}
     new_multi_urls = existing_multi_urls - common_processed_urls
     if len(new_multi_urls) != len(existing_multi_urls):
         with open(MULTI_URL_LINKS_FILEPATH, "w", encoding="utf-8") as f:
